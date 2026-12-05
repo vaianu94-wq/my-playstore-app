@@ -4,21 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       website_url:
-        description: 'Apni Website ka Link (https:// ke saath)'
+        description: 'Apni Website ka Link'
         required: true
-        default: 'https://example.com'
+        default: 'https://digodiedu.blogspot.com'
       app_name:
         description: 'App ka Naam'
         required: true
-        default: 'My App'
-      package_name:
-        description: 'Unique Package Name (Play Store ke liye)'
-        required: true
-        default: 'com.vaianu.myapp'
+        default: 'Digodi Edu'
       keystore_password:
-        description: 'Keystore Password (isko yaad rakhna)'
+        description: 'Keystore Password'
         required: true
-        default: 'SecretKey@123'
+        default: 'Digodi@1234'
 
 jobs:
   build:
@@ -26,7 +22,7 @@ jobs:
 
     steps:
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v3
         with:
           distribution: 'zulu'
           java-version: '17'
@@ -34,18 +30,18 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.x'
+          flutter-version: '3.19.6'
           channel: 'stable'
 
-      - name: Create Flutter Project
+      - name: Create Clean Flutter App
         run: |
-          flutter create --org com.vaianu --project-name webapp app_project
-          cd app_project
+          flutter create --org com.digodi --project-name eduapp myapp
+          cd myapp
           flutter pub add webview_flutter
 
-      - name: Create WebView Code
+      - name: Add Code with Google Login Support
         run: |
-          cat << 'EOF' > app_project/lib/main.dart
+          cat << 'EOF' > myapp/lib/main.dart
           import 'package:flutter/material.dart';
           import 'package:webview_flutter/webview_flutter.dart';
 
@@ -76,22 +72,19 @@ jobs:
               super.initState();
               controller = WebViewController()
                 ..setJavaScriptMode(JavaScriptMode.unrestricted)
+                ..setUserAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
                 ..loadRequest(Uri.parse('${{ github.event.inputs.website_url }}'));
             }
 
             @override
             Widget build(BuildContext context) {
-              return PopScope(
-                canPop: false,
-                onPopInvokedWithResult: (didPop, result) async {
-                  if (didPop) return;
+              return WillPopScope(
+                onWillPop: () async {
                   if (await controller.canGoBack()) {
                     controller.goBack();
-                  } else {
-                    if (context.mounted) {
-                      Navigator.of(context).maybePop();
-                    }
+                    return false;
                   }
+                  return true;
                 },
                 child: Scaffold(
                   body: SafeArea(
@@ -103,30 +96,44 @@ jobs:
           }
           EOF
 
-      - name: Set App Name & Permissions
+      - name: Fix Android Permissions & MinSdk
         run: |
-          cd app_project/android/app/src/main
-          sed -i '/<application/i <uses-permission android:name="android.permission.INTERNET"/>' AndroidManifest.xml
-          sed -i 's/android:label=".*"/android:label="${{ github.event.inputs.app_name }}"/' AndroidManifest.xml
+          # Internet Permission
+          sed -i '/<application/i <uses-permission android:name="android.permission.INTERNET"/>' myapp/android/app/src/main/AndroidManifest.xml
+          
+          # Change App Name
+          sed -i 's/android:label=".*"/android:label="${{ github.event.inputs.app_name }}"/' myapp/android/app/src/main/AndroidManifest.xml
+          
+          # Fix minSdk for webview
+          sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 21/' myapp/android/app/build.gradle
 
-      - name: Build Unsigned AAB
+      - name: Build Signed AAB File
         run: |
-          cd app_project
-          flutter build appbundle --release --no-codesign
+          cd myapp/android/app
+          keytool -genkey -v -keystore key.jks -storepass "${{ github.event.inputs.keystore_password }}" -alias upload -keypass "${{ github.event.inputs.keystore_password }}" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Digodi, OU=Edu, O=App, L=IN, S=IN, C=IN"
+          
+          cat << 'EOF' > ../key.properties
+          storePassword=${{ github.event.inputs.keystore_password }}
+          keyPassword=${{ github.event.inputs.keystore_password }}
+          keyAlias=upload
+          storeFile=key.jks
+          EOF
 
-      - name: Generate Keystore & Sign AAB
-        run: |
-          keytool -genkey -v -keystore upload-keystore.jks -storepass "${{ github.event.inputs.keystore_password }}" -alias upload -keypass "${{ github.event.inputs.keystore_password }}" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Owner, OU=App, O=Org, L=City, S=State, C=IN"
-          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore upload-keystore.jks -storepass "${{ github.event.inputs.keystore_password }}" -keypass "${{ github.event.inputs.keystore_password }}" app_project/build/app/outputs/bundle/release/app-release.aab upload
+          sed -i '1i def keystoreProperties = new Properties()\ndef keystorePropertiesFile = rootProject.file("key.properties")\nif (keystorePropertiesFile.exists()) {\n    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n}\n' build.gradle
+          sed -i '/buildTypes {/i signingConfigs {\n release {\n keyAlias keystoreProperties\["keyAlias"\]\n keyPassword keystoreProperties\["keyPassword"\]\n storeFile file(keystoreProperties\["storeFile"\])\n storePassword keystoreProperties\["storePassword"\]\n }\n }' build.gradle
+          sed -i 's/signingConfig signingConfigs.debug/signingConfig signingConfigs.release/' build.gradle
+          
+          cd ../..
+          flutter build appbundle --release
 
-      - name: Upload Play Store Ready AAB
+      - name: Upload Play Store AAB
         uses: actions/upload-artifact@v4
         with:
-          name: PlayStore-Signed-AAB
-          path: app_project/build/app/outputs/bundle/release/app-release.aab
+          name: DigodiEdu-PlayStore-AAB
+          path: myapp/build/app/outputs/bundle/release/app-release.aab
 
-      - name: Upload Keystore (Security Key)
+      - name: Upload Security Key (Keystore)
         uses: actions/upload-artifact@v4
         with:
-          name: upload-keystore
-          path: upload-keystore.jks
+          name: DigodiEdu-Keystore
+          path: myapp/android/app/key.jks
