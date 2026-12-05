@@ -30,7 +30,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.19.6'
+          flutter-version: '3.24.5'
           channel: 'stable'
 
       - name: Create Flutter App
@@ -78,13 +78,13 @@ jobs:
 
             @override
             Widget build(BuildContext context) {
-              return WillPopScope(
-                onWillPop: () async {
+              return PopScope(
+                canPop: false,
+                onPopInvokedWithResult: (didPop, result) async {
+                  if (didPop) return;
                   if (await controller.canGoBack()) {
                     controller.goBack();
-                    return false;
                   }
-                  return true;
                 },
                 child: Scaffold(
                   body: SafeArea(
@@ -98,13 +98,13 @@ jobs:
 
       - name: Set App Name & Permissions
         run: |
-          sed -i 's/<manifest xmlns:android="http:\/\/schemas.android.com\/apk\/res\/android">/<manifest xmlns:android="http:\/\/schemas.android.com\/apk\/res\/android">\n    <uses-permission android:name="android.permission.INTERNET"\/>/' myapp/android/app/src/main/AndroidManifest.xml
+          sed -i '/<application/i <uses-permission android:name="android.permission.INTERNET"/>' myapp/android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label=".*"/android:label="${{ github.event.inputs.app_name }}"/' myapp/android/app/src/main/AndroidManifest.xml
 
       - name: Build Pure AAB Bundle
         run: |
           cd myapp
-          flutter build appbundle --release --no-codesign
+          flutter build appbundle --release
 
       - name: Sign AAB for Google Play Store
         run: |
