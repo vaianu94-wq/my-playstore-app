@@ -1,0 +1,132 @@
+name: Build Play Store Ready AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      website_url:
+        description: 'Apni Website ka Link (https:// ke saath)'
+        required: true
+        default: 'https://example.com'
+      app_name:
+        description: 'App ka Naam'
+        required: true
+        default: 'My App'
+      package_name:
+        description: 'Unique Package Name (Play Store ke liye)'
+        required: true
+        default: 'com.vaianu.myapp'
+      keystore_password:
+        description: 'Keystore Password (isko yaad rakhna)'
+        required: true
+        default: 'SecretKey@123'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.x'
+          channel: 'stable'
+
+      - name: Create Flutter Project
+        run: |
+          flutter create --org com.vaianu --project-name webapp app_project
+          cd app_project
+          flutter pub add webview_flutter
+
+      - name: Create WebView Code
+        run: |
+          cat << 'EOF' > app_project/lib/main.dart
+          import 'package:flutter/material.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+
+          void main() => runApp(const MyApp());
+
+          class MyApp extends StatelessWidget {
+            const MyApp({super.key});
+            @override
+            Widget build(BuildContext context) {
+              return const MaterialApp(
+                debugShowCheckedModeBanner: false,
+                home: WebScreen(),
+              );
+            }
+          }
+
+          class WebScreen extends StatefulWidget {
+            const WebScreen({super.key});
+            @override
+            State<WebScreen> createState() => _WebScreenState();
+          }
+
+          class _WebScreenState extends State<WebScreen> {
+            late final WebViewController controller;
+
+            @override
+            void initState() {
+              super.initState();
+              controller = WebViewController()
+                ..setJavaScriptMode(JavaScriptMode.unrestricted)
+                ..loadRequest(Uri.parse('${{ github.event.inputs.website_url }}'));
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return PopScope(
+                canPop: false,
+                onPopInvokedWithResult: (didPop, result) async {
+                  if (didPop) return;
+                  if (await controller.canGoBack()) {
+                    controller.goBack();
+                  } else {
+                    if (context.mounted) {
+                      Navigator.of(context).maybePop();
+                    }
+                  }
+                },
+                child: Scaffold(
+                  body: SafeArea(
+                    child: WebViewWidget(controller: controller),
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
+
+      - name: Set App Name & Permissions
+        run: |
+          cd app_project/android/app/src/main
+          sed -i '/<application/i <uses-permission android:name="android.permission.INTERNET"/>' AndroidManifest.xml
+          sed -i 's/android:label=".*"/android:label="${{ github.event.inputs.app_name }}"/' AndroidManifest.xml
+
+      - name: Build Unsigned AAB
+        run: |
+          cd app_project
+          flutter build appbundle --release --no-codesign
+
+      - name: Generate Keystore & Sign AAB
+        run: |
+          keytool -genkey -v -keystore upload-keystore.jks -storepass "${{ github.event.inputs.keystore_password }}" -alias upload -keypass "${{ github.event.inputs.keystore_password }}" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Owner, OU=App, O=Org, L=City, S=State, C=IN"
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore upload-keystore.jks -storepass "${{ github.event.inputs.keystore_password }}" -keypass "${{ github.event.inputs.keystore_password }}" app_project/build/app/outputs/bundle/release/app-release.aab upload
+
+      - name: Upload Play Store Ready AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlayStore-Signed-AAB
+          path: app_project/build/app/outputs/bundle/release/app-release.aab
+
+      - name: Upload Keystore (Security Key)
+        uses: actions/upload-artifact@v4
+        with:
+          name: upload-keystore
+          path: upload-keystore.jks
